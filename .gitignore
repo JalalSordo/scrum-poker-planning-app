@@ -6,3 +6,5 @@ dist-ssr
 .idea/
 *.iml
 *.iws
+
+.vercel

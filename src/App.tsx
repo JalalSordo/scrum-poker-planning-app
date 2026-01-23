@@ -1,247 +1,495 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Link, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import logoUrl from "./assets/ntt-data.png";
 
-type Participant = {
-  id: number;
+type Role = "Scrum Master" | "Backend Developer" | "Frontend Developer" | "Tester";
+
+type UserProfile = {
+  id: string;
   name: string;
+  role: Role;
+};
+
+type Participant = UserProfile & {
   vote: string | null;
 };
 
+type RoomState = {
+  ticket: string;
+  participants: Participant[];
+  reveal: boolean;
+};
+
+const roles: Role[] = ["Scrum Master", "Backend Developer", "Frontend Developer", "Tester"];
 const deck = ["0", "1", "2", "3", "5", "8", "13", "21", "34", "55", "89", "?", "break"];
+const cookieKey = "sp_user";
 
-const starterParticipants: Participant[] = [
-  { id: 1, name: "Ava", vote: null },
-  { id: 2, name: "Mason", vote: null },
-  { id: 3, name: "Priya", vote: null },
-];
+function createId() {
+  return Math.random().toString(36).slice(2, 10);
+}
 
-function randomRoomCode() {
-  const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ";
-  return Array.from({ length: 4 }, () => letters[Math.floor(Math.random() * letters.length)]).join(
-    ""
-  );
+function createRoomCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  return Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
+}
+
+function readProfile(): UserProfile | null {
+  if (typeof document === "undefined") return null;
+  const value = document.cookie
+    .split("; ")
+    .find((row) => row.startsWith(`${cookieKey}=`))
+    ?.split("=")[1];
+  if (!value) return null;
+  try {
+    return JSON.parse(decodeURIComponent(value)) as UserProfile;
+  } catch {
+    return null;
+  }
+}
+
+function writeProfile(profile: UserProfile) {
+  if (typeof document === "undefined") return;
+  const payload = encodeURIComponent(JSON.stringify(profile));
+  document.cookie = `${cookieKey}=${payload}; path=/; max-age=31536000; samesite=lax`;
+}
+
+function loadRoom(roomId: string): RoomState {
+  if (typeof localStorage === "undefined") {
+    return { ticket: "", participants: [], reveal: false };
+  }
+  const raw = localStorage.getItem(`room:${roomId}`);
+  if (!raw) {
+    return { ticket: "", participants: [], reveal: false };
+  }
+  try {
+    const parsed = JSON.parse(raw) as RoomState;
+    return {
+      ticket: parsed.ticket ?? "",
+      participants: parsed.participants ?? [],
+      reveal: Boolean(parsed.reveal),
+    };
+  } catch {
+    return { ticket: "", participants: [], reveal: false };
+  }
+}
+
+function saveRoom(roomId: string, state: RoomState) {
+  if (typeof localStorage === "undefined") return;
+  localStorage.setItem(`room:${roomId}`, JSON.stringify(state));
 }
 
 export default function App() {
-  const [roomName, setRoomName] = useState("Sprint 24 Planning");
-  const [roomCode, setRoomCode] = useState("SP24");
-  const [storyTitle, setStoryTitle] = useState("As a user, I can export sprint metrics");
-  const [storyNotes, setStoryNotes] = useState(
-    "Include velocity trend, cycle time, and export to CSV. Target delivery this sprint."
+  return (
+    <Routes>
+      <Route path="/" element={<StartPage />} />
+      <Route path="/room/:roomId" element={<RoomPage />} />
+      <Route path="*" element={<NotFound />} />
+    </Routes>
   );
-  const [participants, setParticipants] = useState<Participant[]>(starterParticipants);
-  const [currentUserId, setCurrentUserId] = useState<number | null>(null);
-  const [userName, setUserName] = useState("");
-  const [selectedCard, setSelectedCard] = useState<string | null>(null);
-  const [revealVotes, setRevealVotes] = useState(false);
+}
+
+function StartPage() {
+  const navigate = useNavigate();
+  const profile = readProfile();
+  const [name, setName] = useState(profile?.name ?? "");
+  const [ticket, setTicket] = useState("");
+  const [joinCode, setJoinCode] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
-  const nextIdRef = useRef(4);
 
-  const stats = useMemo(() => {
-    const numericVotes = participants
-      .map((participant) => (participant.vote ? Number(participant.vote) : NaN))
-      .filter((value) => Number.isFinite(value));
-
-    if (numericVotes.length === 0) {
-      return { average: "--", spread: "--" };
-    }
-
-    const sum = numericVotes.reduce((acc, value) => acc + value, 0);
-    const average = (sum / numericVotes.length).toFixed(1);
-    const spread = `${Math.min(...numericVotes)} - ${Math.max(...numericVotes)}`;
-    return { average, spread };
-  }, [participants]);
-
-  const readyCount = participants.filter((participant) => participant.vote).length;
-
-  const handleJoin = () => {
-    const trimmed = userName.trim();
-    if (!trimmed) {
-      setNotice("Add your name to join the room.");
+  const handleStart = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmedName = name.trim();
+    const trimmedTicket = ticket.trim();
+    if (!trimmedName || !trimmedTicket) {
+      setNotice("Add your name and a ticket before creating the room.");
       return;
     }
 
-    setNotice(null);
-    if (currentUserId) {
-      setParticipants((prev) =>
-        prev.map((participant) =>
-          participant.id === currentUserId ? { ...participant, name: trimmed } : participant
-        )
-      );
-      return;
-    }
-
-    const newParticipant = {
-      id: nextIdRef.current,
-      name: trimmed,
-      vote: null,
+    const roomId = createRoomCode();
+    const nextProfile: UserProfile = {
+      id: profile?.id ?? createId(),
+      name: trimmedName,
+      role: "Scrum Master",
     };
-    nextIdRef.current += 1;
-    setParticipants((prev) => [...prev, newParticipant]);
-    setCurrentUserId(newParticipant.id);
+    writeProfile(nextProfile);
+    const initialRoom: RoomState = {
+      ticket: trimmedTicket,
+      participants: [{ ...nextProfile, vote: null }],
+      reveal: false,
+    };
+    saveRoom(roomId, initialRoom);
+    navigate(`/room/${roomId}`);
   };
 
-  const handleSelect = (card: string) => {
-    if (!currentUserId) {
-      setNotice("Join the room to cast a vote.");
+  const handleJoin = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmedCode = joinCode.trim().toUpperCase();
+    if (!trimmedCode) {
+      setNotice("Paste a room code to join.");
       return;
     }
-
-    setNotice(null);
-    setSelectedCard(card);
-    setParticipants((prev) =>
-      prev.map((participant) =>
-        participant.id === currentUserId ? { ...participant, vote: card } : participant
-      )
-    );
-  };
-
-  const handleNewRound = () => {
-    setRevealVotes(false);
-    setSelectedCard(null);
-    setParticipants((prev) => prev.map((participant) => ({ ...participant, vote: null })));
+    navigate(`/room/${trimmedCode}`);
   };
 
   return (
-    <div className="app-shell">
-      <header className="hero">
-        <div>
-          <p className="eyebrow">Scrum Poker Planning</p>
-          <h1>Align the team in minutes, not meetings.</h1>
-          <p className="lede">
-            Lightweight planning poker for quick estimates. No backend required, everything happens
-            right here.
-          </p>
+    <div className="page">
+      <header className="page-header">
+        <div className="brand">
+          <img src={logoUrl} alt="NTT DATA logo" />
         </div>
-        <div className="hero-card">
-          <div>
-            <span className="label">Room</span>
-            <h2>{roomName}</h2>
-            <p className="muted">Code: {roomCode}</p>
-          </div>
-          <div className="hero-actions">
-            <button className="primary" onClick={() => setRoomCode(randomRoomCode())}>
-              New Code
+        <p className="eyebrow">Scrum Poker</p>
+        <h1>Start a planning session fast.</h1>
+        <p className="muted">
+          Scrum Masters create the room, add the ticket, and share the link. Developers join and
+          vote.
+        </p>
+      </header>
+
+      <div className="grid">
+        <section className="card">
+          <h2>Start a session</h2>
+          <form onSubmit={handleStart} className="stack">
+            <label>
+              Your name
+              <input value={name} onChange={(event) => setName(event.target.value)} />
+            </label>
+            <label>
+              Ticket number
+              <input
+                placeholder="RS-156"
+                value={ticket}
+                onChange={(event) => setTicket(event.target.value)}
+              />
+            </label>
+            <button className="primary" type="submit">
+              Create room
             </button>
-            <button className="ghost" onClick={() => setRevealVotes((prev) => !prev)}>
-              {revealVotes ? "Hide Votes" : "Reveal Votes"}
+          </form>
+        </section>
+
+        <section className="card subtle">
+          <h2>Join a room</h2>
+          <form onSubmit={handleJoin} className="stack">
+            <label>
+              Room code
+              <input
+                placeholder="6-letter code"
+                value={joinCode}
+                onChange={(event) => setJoinCode(event.target.value)}
+              />
+            </label>
+            <button className="ghost" type="submit">
+              Join room
             </button>
+          </form>
+          <p className="muted small">
+            Or open a shared link like <code>/room/ABC123</code>.
+          </p>
+        </section>
+      </div>
+
+      {notice ? <p className="notice">{notice}</p> : null}
+    </div>
+  );
+}
+
+function RoomPage() {
+  const { roomId } = useParams();
+  const [room, setRoom] = useState<RoomState | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [name, setName] = useState("");
+  const [role, setRole] = useState<Role>("Backend Developer");
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!roomId) return;
+    const loadedRoom = loadRoom(roomId);
+    setRoom(loadedRoom);
+    const storedProfile = readProfile();
+    if (storedProfile) {
+      setProfile(storedProfile);
+      setName(storedProfile.name);
+      setRole(storedProfile.role);
+    }
+  }, [roomId]);
+
+  useEffect(() => {
+    if (!roomId || !room) return;
+    saveRoom(roomId, room);
+  }, [room, roomId]);
+
+  useEffect(() => {
+    if (!profile || !roomId) return;
+    setRoom((current) => {
+      if (!current) return current;
+      const existing = current.participants.find((participant) => participant.id === profile.id);
+      if (!existing) {
+        return {
+          ...current,
+          participants: [...current.participants, { ...profile, vote: null }],
+        };
+      }
+      if (existing.name === profile.name && existing.role === profile.role) {
+        return current;
+      }
+      return {
+        ...current,
+        participants: current.participants.map((participant) =>
+          participant.id === profile.id ? { ...participant, ...profile } : participant
+        ),
+      };
+    });
+  }, [profile, roomId]);
+
+  if (!roomId) {
+    return (
+      <div className="page">
+        <p className="muted">Missing room code.</p>
+        <Link to="/">Go back</Link>
+      </div>
+    );
+  }
+
+  const isScrumMaster = profile?.role === "Scrum Master";
+  const currentParticipant = room?.participants.find((person) => person.id === profile?.id);
+
+  const stats = useMemo(() => {
+    if (!room) return { average: "--", min: "--", max: "--" };
+    const numericVotes = room.participants
+      .map((participant) => Number(participant.vote))
+      .filter((vote) => Number.isFinite(vote));
+    if (numericVotes.length === 0) {
+      return { average: "--", min: "--", max: "--" };
+    }
+    const sum = numericVotes.reduce((acc, value) => acc + value, 0);
+    const average = (sum / numericVotes.length).toFixed(1);
+    return {
+      average,
+      min: Math.min(...numericVotes).toString(),
+      max: Math.max(...numericVotes).toString(),
+    };
+  }, [room]);
+
+  const handleJoin = () => {
+    if (!room) return;
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setNotice("Add your name to join.");
+      return;
+    }
+    setNotice(null);
+
+    const nextProfile: UserProfile = {
+      id: profile?.id ?? createId(),
+      name: trimmedName,
+      role,
+    };
+    writeProfile(nextProfile);
+    setProfile(nextProfile);
+
+    const existing = room.participants.find((participant) => participant.id === nextProfile.id);
+    if (existing) {
+      setRoom({
+        ...room,
+        participants: room.participants.map((participant) =>
+          participant.id === nextProfile.id ? { ...participant, ...nextProfile } : participant
+        ),
+      });
+    } else {
+      setRoom({
+        ...room,
+        participants: [...room.participants, { ...nextProfile, vote: null }],
+      });
+    }
+  };
+
+  const handleVote = (value: string) => {
+    if (!room) return;
+    if (!currentParticipant) {
+      setNotice("Join the room before voting.");
+      return;
+    }
+    setNotice(null);
+    setRoom({
+      ...room,
+      participants: room.participants.map((participant) =>
+        participant.id === currentParticipant.id ? { ...participant, vote: value } : participant
+      ),
+    });
+  };
+
+  const handleReveal = () => {
+    if (!room) return;
+    if (!isScrumMaster) {
+      setNotice("Only the Scrum Master can reveal votes.");
+      return;
+    }
+    setNotice(null);
+    setRoom({ ...room, reveal: !room.reveal });
+  };
+
+  const handleNewRound = () => {
+    if (!room) return;
+    if (!isScrumMaster) {
+      setNotice("Only the Scrum Master can start a new round.");
+      return;
+    }
+    setNotice(null);
+    setRoom({
+      ...room,
+      reveal: false,
+      participants: room.participants.map((participant) => ({ ...participant, vote: null })),
+    });
+  };
+
+  const handleCopyLink = async () => {
+    const link = `${window.location.origin}/room/${roomId}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setNotice("Invite link copied.");
+    } catch {
+      setNotice(`Copy this link: ${link}`);
+    }
+  };
+
+  return (
+    <div className="page">
+      <header className="room-header">
+        <div>
+          <div className="brand">
+            <img src={logoUrl} alt="NTT DATA logo" />
           </div>
+          <p className="eyebrow">Room {roomId}</p>
+          <h1>{room?.ticket ? `Ticket ${room.ticket}` : "Ticket not set"}</h1>
+          <p className="muted">Share this room with your team.</p>
+        </div>
+        <div className="room-actions">
+          <button className="ghost" onClick={handleCopyLink} type="button">
+            Copy invite link
+          </button>
+          {isScrumMaster ? (
+            <button className="primary" onClick={handleReveal} type="button">
+              {room?.reveal ? "Hide votes" : "Reveal votes"}
+            </button>
+          ) : null}
         </div>
       </header>
 
-      <main className="content-grid">
-        <section className="panel">
-          <div className="panel-header">
-            <h3>Room setup</h3>
-            <span className="chip">{readyCount}/{participants.length} ready</span>
-          </div>
-          <div className="field-grid">
+      <div className="grid wide">
+        <section className="card">
+          <h2>Ticket</h2>
+          <div className="stack">
             <label>
-              Room name
-              <input value={roomName} onChange={(event) => setRoomName(event.target.value)} />
-            </label>
-            <label>
-              Room code
-              <input value={roomCode} onChange={(event) => setRoomCode(event.target.value)} />
-            </label>
-            <label>
-              Your name
+              Ticket number
               <input
-                value={userName}
-                onChange={(event) => setUserName(event.target.value)}
-                placeholder="Add your display name"
+                value={room?.ticket ?? ""}
+                onChange={(event) =>
+                  room && setRoom({ ...room, ticket: event.target.value })
+                }
+                disabled={!isScrumMaster}
               />
             </label>
+            {!isScrumMaster ? (
+              <p className="muted small">Only the Scrum Master can edit the ticket.</p>
+            ) : null}
           </div>
-          <div className="panel-actions">
-            <button className="primary" onClick={handleJoin}>
-              {currentUserId ? "Update name" : "Join room"}
-            </button>
-            <button className="ghost" onClick={handleNewRound}>
-              Start new round
-            </button>
-          </div>
-          {notice ? <p className="notice">{notice}</p> : null}
         </section>
 
-        <section className="panel story">
-          <div className="panel-header">
-            <h3>Story in focus</h3>
-            <span className="chip subtle">Sprint 24</span>
+        <section className="card">
+          <h2>Your details</h2>
+          <div className="stack">
+            <label>
+              Your name
+              <input value={name} onChange={(event) => setName(event.target.value)} />
+            </label>
+            <label>
+              Role
+              <select value={role} onChange={(event) => setRole(event.target.value as Role)}>
+                {roles.map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button className="primary" onClick={handleJoin} type="button">
+              {currentParticipant ? "Update profile" : "Join room"}
+            </button>
           </div>
-          <label>
-            Story title
-            <input value={storyTitle} onChange={(event) => setStoryTitle(event.target.value)} />
-          </label>
-          <label>
-            Notes
-            <textarea
-              rows={5}
-              value={storyNotes}
-              onChange={(event) => setStoryNotes(event.target.value)}
-            />
-          </label>
+        </section>
+
+        <section className="card">
+          <h2>Participants</h2>
+          <ul className="list">
+            {room?.participants.map((participant) => {
+              const isYou = participant.id === profile?.id;
+              const status = room.reveal
+                ? participant.vote ?? "-"
+                : participant.vote
+                  ? "Ready"
+                  : "Waiting";
+              return (
+                <li key={participant.id} className={isYou ? "list-item active" : "list-item"}>
+                  <div>
+                    <p className="list-title">
+                      {participant.name}
+                      {isYou ? <span className="badge">You</span> : null}
+                    </p>
+                    <p className="muted small">{participant.role}</p>
+                  </div>
+                  <span className={room.reveal ? "pill reveal" : "pill"}>{status}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+
+        <section className="card">
+          <h2>Estimation</h2>
+          <div className="deck">
+            {deck.map((value) => (
+              <button
+                key={value}
+                className={currentParticipant?.vote === value ? "vote-card selected" : "vote-card"}
+                onClick={() => handleVote(value)}
+                type="button"
+              >
+                {value}
+              </button>
+            ))}
+          </div>
           <div className="stats">
             <div>
               <p className="label">Average</p>
               <p className="stat">{stats.average}</p>
             </div>
             <div>
-              <p className="label">Spread</p>
-              <p className="stat">{stats.spread}</p>
+              <p className="label">Min</p>
+              <p className="stat">{stats.min}</p>
+            </div>
+            <div>
+              <p className="label">Max</p>
+              <p className="stat">{stats.max}</p>
             </div>
           </div>
-        </section>
-
-        <section className="panel participants">
-          <div className="panel-header">
-            <h3>Participants</h3>
-            <span className="chip">{participants.length} in room</span>
-          </div>
-          <ul>
-            {participants.map((participant) => {
-              const isCurrent = participant.id === currentUserId;
-              const voteLabel = revealVotes
-                ? participant.vote ?? "-"
-                : participant.vote
-                  ? "Ready"
-                  : "Waiting";
-              return (
-                <li key={participant.id} className={isCurrent ? "active" : undefined}>
-                  <div>
-                    <p className="participant-name">
-                      {participant.name}
-                      {isCurrent ? <span className="mini-tag">You</span> : null}
-                    </p>
-                    <p className="muted small">Estimates pending</p>
-                  </div>
-                  <span className={`vote-chip ${revealVotes ? "reveal" : "hidden"}`}>
-                    {voteLabel}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      </main>
-
-      <section className="deck">
-        <div className="deck-header">
-          <h3>Pick your estimate</h3>
-          <p className="muted">Tap a card to cast your vote.</p>
-        </div>
-        <div className="deck-grid">
-          {deck.map((card) => (
-            <button
-              key={card}
-              className={`card ${selectedCard === card ? "selected" : ""}`}
-              onClick={() => handleSelect(card)}
-            >
-              <span>{card}</span>
+          {isScrumMaster ? (
+            <button className="ghost" onClick={handleNewRound} type="button">
+              Start new round
             </button>
-          ))}
-        </div>
-      </section>
+          ) : null}
+        </section>
+      </div>
+
+      {notice ? <p className="notice">{notice}</p> : null}
+    </div>
+  );
+}
+
+function NotFound() {
+  return (
+    <div className="page">
+      <p className="muted">That page does not exist.</p>
+      <Link to="/">Return home</Link>
     </div>
   );
 }
